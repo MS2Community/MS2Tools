@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading.Tasks;
 using MiscUtils;
@@ -26,6 +28,10 @@ internal class Program {
     private const int OptionalNumberArgSyncMode = 3;
     private const int OptionalNumberArgLog = 4;
 
+    private const long BigFileSize = 1 << 20;
+
+    private static readonly ConcurrentDictionary<string, bool> CreatedDirectories = new ConcurrentDictionary<string, bool>();
+
     // args
     private static string SourcePath;
     private static string DestinationPath;
@@ -39,7 +45,10 @@ internal class Program {
     private static async Task Main(string[] commandLineArgs) {
 #if DEBUG
         static void Out(string format, object[] args) {
-            StreamWriter.WriteLine(args == null ? format : string.Format(format, args));
+            // files are extracted on several threads
+            lock (StreamWriter) {
+                StreamWriter.WriteLine(args == null ? format : string.Format(format, args));
+            }
         }
 
         Logger.Out = DebugLogger.Out = Out;
@@ -129,13 +138,32 @@ internal class Program {
     private static async Task ExtractArchiveAsync(string headerFile, string dataFile, string destinationPath) {
         using IMS2Archive archive = await MS2Archive.GetAndLoadArchiveAsync(headerFile, dataFile).ConfigureAwait(false);
 
-        IEnumerable<Task> tasks = archive.Select(file => {
-            Logger.Info($"Extracting file \"{file.Name}\", \"{FileEx.FormatStorage(file.Header.Size.Size)}\". ({file.Header.Id}/{archive.Count})");
+        // The few big files go first, so that none of them is left running alone at the end. The rest keep the order they
+        // have in the data file, which a disk reads fastest.
+        IMS2File[] files = archive.OrderByDescending(file => file.Header.Size.Size >= BigFileSize ? file.Header.Size.Size : 0)
+            .ThenBy(file => file.Header.Offset)
+            .ToArray();
 
-            return ExtractFileAsync(destinationPath, file);
+        // Counting takes every lock of the archive's dictionary, which is too much to do once per file.
+        int count = archive.Count;
+        // A file that fails does not stop the others.
+        var failures = new ConcurrentQueue<Exception>();
+        Parallel.ForEach(Partitioner.Create(files, EnumerablePartitionerOptions.NoBuffering), new ParallelOptions {
+            MaxDegreeOfParallelism = Environment.ProcessorCount,
+        }, file => {
+            if (Logger.LoggingLevel <= LogMode.Info) {
+                Logger.Info($"Extracting file \"{file.Name}\", \"{FileEx.FormatStorage(file.Header.Size.Size)}\". ({file.Header.Id}/{count})");
+            }
+            try {
+                ExtractFileAsync(destinationPath, file).GetAwaiter().GetResult();
+            } catch (Exception ex) {
+                failures.Enqueue(ex);
+            }
         });
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        if (failures.TryPeek(out Exception failure)) {
+            ExceptionDispatchInfo.Throw(failure);
+        }
     }
 
     private static async Task ExtractArchiveSync(string headerFile, string dataFile, string destinationPath) {
@@ -157,7 +185,15 @@ internal class Program {
 
         await using Stream stream = await file.GetStreamAsync().ConfigureAwait(false);
 
-        await stream.CopyToAsync(fileDestinationPath).ConfigureAwait(false);
+        // Asking the system for the same few folders once per file adds up.
+        string directory = Path.GetDirectoryName(fileDestinationPath);
+        if (!CreatedDirectories.ContainsKey(directory)) {
+            Directory.CreateDirectory(directory);
+            CreatedDirectories.TryAdd(directory, true);
+        }
+
+        await using FileStream destination = FileEx.OpenWrite(fileDestinationPath);
+        stream.CopyTo(destination);
     }
 
     private static IEnumerable<(string headerFile, string dataFile)> GetFiles(string path) {

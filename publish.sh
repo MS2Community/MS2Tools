@@ -1,13 +1,9 @@
 #!/bin/bash
 # Publishes the MS2Tools CLI tools as self-contained single-file binaries.
 #
-# Self-contained rather than framework-dependent because MS2Lib compresses archive
-# payloads with System.IO.Compression.ZLibStream, and the exact compressed bytes are
-# not a stable contract across .NET releases. .NET 9 switched the deflate backend from
-# zlib to zlib-ng, so a framework-dependent build rolled forward onto an installed .NET
-# 9 or 10 runtime would produce different archive bytes from the same input. Embedding
-# the .NET 8 runtime pins the deflate implementation to the one every existing archive
-# was built with.
+# Self-contained so that they run on machines without .NET 8. The bytes of an archive do
+# not depend on that: MS2Lib brings its own compressor, because the one that .NET offers
+# differs between platforms and between .NET versions. README.md has the details.
 set -euo pipefail
 
 usage() {

@@ -2,8 +2,9 @@
 # Checks that this machine's MS2Create produces the archive bytes that every other
 # machine produces, before its output is deployed or ingested.
 #
-# The reference hashes below were produced by the linux-x64 build of MS2Create on
-# 15 August 2026 and reproduced by a linux-arm64 build on 20 August 2026. A mismatch
+# The reference hashes of Camera, Path and Tool were produced by the linux-x64 build of
+# MS2Create on 15 August 2026 and reproduced by a linux-arm64 build on 20 August 2026.
+# Those of Item were made later, by a linux-x64 build with stock zlib 1.3.1. A mismatch
 # means archives built here differ from archives built elsewhere for the same input,
 # which no one can reproduce and which must not be shipped.
 set -euo pipefail
@@ -22,11 +23,16 @@ changes, and record the new commit alongside the new hashes.
 EOF
 }
 
+# The first three are small and quick. Item holds 216 files that come out different as soon as
+# a compressor strays from stock zlib in any one of its search limits, which the small ones
+# mostly miss.
+#
 # "<source folder>|<archive name>|<source commit>|<m2d sha256>|<m2h sha256>"
 CASES=(
     "Model/Camera|Camera|c2493836d6|210013bd1aefd8c74e5905120943f98f54c10e43ad86c3aa8e99616196ca72b1|4142e4d75ab68f338ae96f6906e93419332ae0d40aad8914c98128054f385f1d"
     "Model/Path|Path|c2493836d6|09dfbc668456c5cc53f3cb16ac20f3b1c23c779de50b099e517db8686dfabaa5|"
     "Model/Tool|Tool|c2493836d6|fd1f02d491a72501bbbc1344eb4f551bd1ce5d1a2bdc260f0eae501e86a3c4a5|"
+    "Model/Item|Item|96d4d5497a|61f0c2a6e56b4cf8fcf8a0ed4c0ce38a028a5f532beae18bdf4a3abb7cf161f5|113a3ae442e995bca0d06a799c3b08551bdee748541487d7f6e539e12e5c3b85"
 )
 
 MS2CREATE=""
@@ -83,6 +89,7 @@ workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
 failed=0
+checked=0
 for entry in "${CASES[@]}"; do
     IFS='|' read -r src name commit want_m2d want_m2h <<< "$entry"
     if [[ ! -d "$XML_REPO/$src" ]]; then
@@ -147,10 +154,17 @@ for entry in "${CASES[@]}"; do
     fi
 
     rm -f "$workdir/$name.m2d" "$workdir/$name.m2h"
+    checked=$((checked + 1))
 done
 
 if [[ "$failed" -ne 0 ]]; then
     echo "Archive bytes differ from the reference. Do not deploy output from this build." >&2
     exit 1
 fi
-echo "All cases match the reference hashes."
+# Without this, a checkout whose folders have all moved on would look like a passing check.
+if [[ "$checked" -eq 0 ]]; then
+    echo "Every case was skipped, so nothing was checked. Pass an --xml-repo that still has one" >&2
+    echo "of the pinned folders, or re-pin a case." >&2
+    exit 1
+fi
+echo "$checked of ${#CASES[@]} cases checked, and all of them match the reference hashes."
