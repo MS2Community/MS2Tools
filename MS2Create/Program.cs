@@ -1,5 +1,4 @@
 ﻿using System.Text;
-using MiscUtils;
 using MiscUtils.Logging;
 using MS2Lib;
 using Logger = MiscUtils.Logging.SimpleLogger;
@@ -10,6 +9,10 @@ namespace MS2Create;
 internal class Program {
     private const int MinNumberArgs = 4;
     private const int OptionalNumberArgLog = 5;
+
+    // An archive of 144,000 files takes this much memory in all, and nearly everything that is still in use at any time
+    // stays so until the end. Collecting would stop every thread to find next to nothing. Past it that works as usual.
+    private const long MemoryBeforeCollecting = 512L << 20;
 
     // args
     private static string _sourcePath;
@@ -22,7 +25,7 @@ internal class Program {
     private static readonly StreamWriter StreamWriter = new StreamWriter("output.log");
 #endif
 
-    private static async Task Main(string[] commandLineArgs) {
+    private static async Task<int> Main(string[] commandLineArgs) {
 #if DEBUG
         static void Out(string format, object[] args) {
             StreamWriter.WriteLine(args == null ? format : string.Format(format, args));
@@ -34,19 +37,22 @@ internal class Program {
         Logger.LoggingLevel = LogMode.Warning;
 #endif
 
-        await RunAsync(commandLineArgs);
+        bool succeeded = await RunAsync(commandLineArgs);
 
 #if DEBUG
         StreamWriter.Dispose();
         Console.WriteLine("Press any key to close...");
         Console.ReadKey();
 #endif
+
+        // Scripts go by this. They cannot see an error message.
+        return succeeded ? 0 : 1;
     }
 
-    private static async Task RunAsync(string[] args) {
+    private static async Task<bool> RunAsync(string[] args) {
         if (!ParseArgs(args)) {
             DisplayArgsHelp();
-            return;
+            return false;
         }
 
         if (_argsLogMode.HasValue) {
@@ -54,10 +60,25 @@ internal class Program {
         }
 
         Logger.Verbose($"Archiving folder \"{_sourcePath}\" to \"{_destinationPath}\".");
+        PostponeCollecting();
         try {
             await CreateArchive(_sourcePath, _destinationPath);
+            return true;
         } catch (Exception ex) {
             Logger.Error(ex);
+            return false;
+        }
+    }
+
+    private static void PostponeCollecting() {
+        // Where a good part of all there is goes to this, as in a small container, the rest does not do for the packing.
+        if (GC.GetGCMemoryInfo().TotalAvailableMemoryBytes < 4 * MemoryBeforeCollecting) {
+            return;
+        }
+        try {
+            GC.TryStartNoGCRegion(MemoryBeforeCollecting);
+        } catch (ArgumentOutOfRangeException) {
+            // A runtime that is set up in another way may allow less. Then it simply collects as usual.
         }
     }
 
@@ -72,31 +93,9 @@ internal class Program {
             throw new Exception($"Directory doesn't exist \"{sourcePath}\".");
         }
 
-        (string FullPath, string RelativePath)[] filePaths = GetFilesRelative(sourcePath);
-        var files = new MS2File[filePaths.Length];
-        var tasks = new Task[filePaths.Length];
-        IMS2Archive archive = new MS2Archive(Repositories.Repos[_cryptoMode]);
+        MS2SourceFile[] files = GetSourceFiles(sourcePath);
 
-        for (uint i = 0; i < filePaths.Length; i++) {
-            uint ic = i;
-            tasks[i] = Task.Run(() => AddAndCreateFileToArchive(archive, filePaths, ic));
-        }
-
-        await Task.WhenAll(tasks);
-
-        await archive.SaveConcurrentlyAsync(headerPath, dataPath);
-    }
-
-    private static void AddAndCreateFileToArchive(IMS2Archive archive, (string fullPath, string relativePath)[] filePaths, uint index) {
-        (string filePath, string relativePath) = filePaths[index];
-
-        uint id = index + 1;
-        Stream dataStream = OpenNormalized(filePath);
-        IMS2FileInfo info = new MS2FileInfo(id.ToString(), relativePath);
-        IMS2FileHeader header = new MS2FileHeader(dataStream.Length, id, 0, GetCompressionTypeFromFileExtension(filePath));
-        IMS2File file = new MS2File(archive, dataStream, info, header, false);
-
-        archive.Add(file);
+        await MS2Archive.CreateAsync(Repositories.Repos[_cryptoMode], files, headerPath, dataPath);
     }
 
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase) {
@@ -104,45 +103,22 @@ internal class Program {
         ".bat", ".sh", ".md", ".csv", ".html", ".htm", ".lua", ".ifl",
     };
 
-    private static Stream OpenNormalized(string filePath) {
-        if (!TextExtensions.Contains(Path.GetExtension(filePath))) {
-            return File.OpenRead(filePath);
-        }
-
-        byte[] raw = File.ReadAllBytes(filePath);
-        int dst = 0;
-        for (int src = 0; src < raw.Length; src++) {
-            if (raw[src] != (byte)'\r') {
-                raw[dst++] = raw[src];
-            }
-        }
-
-        return new MemoryStream(raw, 0, dst, writable: false);
-    }
-
-    private static (string FullPath, string RelativePath)[] GetFilesRelative(string path) {
+    private static MS2SourceFile[] GetSourceFiles(string path) {
         if (!path.EndsWith(Path.DirectorySeparatorChar)) {
             path += Path.DirectorySeparatorChar;
         }
 
-        string[] files = Directory.GetFiles(path, "*.*", SearchOption.AllDirectories);
-        var result = new (string FullPath, string RelativePath)[files.Length];
-
-        for (int i = 0; i < files.Length; i++) {
-            result[i] = (files[i], files[i].Remove(path).Replace('\\', '/'));
-        }
-
-        Array.Sort(result, (a, b) => StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath));
-
-        return result;
+        return FolderScan.Run(path, (filePath, name, length) => {
+            string extension = Path.GetExtension(filePath);
+            return new MS2SourceFile(filePath, name, GetCompressionType(extension), TextExtensions.Contains(extension), length);
+        });
     }
 
-    private static CompressionType GetCompressionTypeFromFileExtension(string filePath, CompressionType defaultCompressionType = CompressionType.Zlib) {
-        return Path.GetExtension(filePath) switch {
+    private static CompressionType GetCompressionType(string extension) {
+        return extension switch {
             ".png" => CompressionType.Png,
             ".usm" => CompressionType.Usm,
-            ".zlib" => CompressionType.Zlib,
-            _ => defaultCompressionType,
+            _ => CompressionType.Zlib,
         };
     }
 

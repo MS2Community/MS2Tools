@@ -12,6 +12,13 @@
         <OutputPath>..\Release\</OutputPath>
         <PublishSingleFile>true</PublishSingleFile>
         <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+        <!-- Most archives are extracted in a few hundred milliseconds, so what the runtime does at startup counts. -->
+        <PublishReadyToRun>true</PublishReadyToRun>
+        <!-- Code that asks for one of these is left to the JIT otherwise. A CPU that lacks one still gets it from the JIT. -->
+        <PublishReadyToRunCrossgen2ExtraArgs Condition="$(RuntimeIdentifier.EndsWith('-x64'))">--instruction-set:avx2,bmi,bmi2,lzcnt,movbe,popcnt,fma,aes,pclmul</PublishReadyToRunCrossgen2ExtraArgs>
+        <PublishTrimmed>true</PublishTrimmed>
+        <TieredPGO>false</TieredPGO>
+        <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     </PropertyGroup>
     <ItemGroup>
         <ProjectReference Include="..\MS2Lib\MS2Lib\MS2Lib.csproj"/>

@@ -1,7 +1,11 @@
 # MS2Tools
 Each tool has a help text showing up when ran with no arguments, check it out!
 
-The tools have no logic for handling low memory situations so make sure you have a decent amount of memory (RAM) free. I cannot help with anything related to "OutOfMemoryException" errors.
+MS2Create reads files only when their turn comes, so its memory does not grow with the archive but with the number of CPU threads and with big files. With 12 threads, the archives of the game take up to about 800 MB. A single file can have at most 1.6 GB. MS2Extract holds the file list of the archive in memory and one file at a time, or one per CPU thread with Async. I cannot help with anything related to "OutOfMemoryException" errors.
+
+MS2Create writes `<name>.m2h.partial` and `<name>.m2d.partial`, then renames them once the archive is complete. So it has to be allowed to create files in the destination, which needs room for the old and the new archive at the same time, and a hard link to the old archive keeps the old contents. The new archive takes over the file mode of the old one on Linux, and gets the permissions of its folder on Windows. During the renames, the previous archive is called `<name>.m2h.replaced` and `<name>.m2d.replaced`.
+
+A run that fails leaves the previous archive as it was and exits with a code other than 0. One that is killed leaves its `.partial` files, and if that happened during the renames, the previous archive may still have its `.replaced` names. The next run for the same archive that succeeds removes all of these.
 
 I recommend to use the provided powershell scripts (.ps1 files) (with the necessary personal edits) for each tool.
 By default the scripts are made to use syncMode 0 (Sync) so if you want faster extraction/creation you must set it to Async or 1.
@@ -26,24 +30,30 @@ The binaries land in `publish/<rid>/` and need no installed .NET runtime.
 
 ## Why the publish is self-contained
 
-MS2Lib compresses archive payloads with `System.IO.Compression.ZLibStream`. The .NET
-documentation states that the exact compressed byte sequence is not a stable contract
-and may change between releases. .NET 9 changed the deflate backend from zlib to
-zlib-ng, so the same input compressed on .NET 9 or 10 does not have to produce the same
-bytes as on .NET 8.
+So that the binaries run on machines without .NET 8. It has nothing to do with the bytes
+of an archive.
+
+## Why MS2Lib has its own compressor
 
 Archive bytes have to stay reproducible: a client is served archives built on whichever
-machine happened to run the build, and the server ingests the same output. So the
-projects stay on `net8.0` and the publish embeds the .NET 8 runtime, which pins the
-deflate implementation instead of letting the binary roll forward onto whatever runtime
-the machine has.
+machine happened to run the build, and the server ingests the same output. What
+`System.IO.Compression` writes depends on the machine, even in a self-contained publish:
 
-Architecture does not affect the output. `linux-arm64` and `linux-x64` builds of
-MS2Create produce byte-identical `.m2d` and `.m2h` files from the same input.
+* On Linux, .NET 8 loads the system's `libz.so.1`, so the bytes depend on what the
+  distribution ships. Stock zlib 1.2.11, 1.2.13 and 1.3.1 give the same ones.
+* On Windows x64, .NET 8 brings a fork of zlib that finds other matches. Archives that
+  older Windows builds of MS2Create packed differ from the Linux ones for that reason.
+* Microsoft's .NET 9 and 10 use zlib-ng, which gives different bytes again.
+
+`Zlib9Compressor` in MS2Lib is plain C# and writes what stock zlib writes at level 9, byte
+for byte, so `linux-x64`, `linux-arm64` and `win-x64` builds of MS2Create give the same
+`.m2d` and `.m2h` files. Nothing that writes an archive may use `ZLibStream` or
+`DeflateStream`, and a test in MS2Lib.Tests checks that. Reading an archive still uses
+`ZLibStream`, because every zlib decompresses to the same bytes.
 
 ## Checking that archive bytes still match
 
-`determinism-check.sh` builds a few small folders from a LithMS2-XML checkout and
+`determinism-check.sh` builds a few folders from a LithMS2-XML checkout and
 compares the result against recorded sha256 hashes:
 
 ```sh
@@ -54,7 +64,7 @@ compares the result against recorded sha256 hashes:
 It exits non-zero when the bytes differ, which means output from that build must not be
 deployed. Each case is pinned to the commit that last changed its source folder, and a
 case whose folder has moved on or has uncommitted edits is skipped rather than reported
-as a mismatch.
+as a mismatch. A run that skips every case fails, because it has checked nothing.
 
 # MS2Extract
 This is what you need if you want to extract the files from the MapleStory 2 game archives!

@@ -13,6 +13,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <ProjectReference Include="..\MS2Create\MS2Create.csproj" />
         <ProjectReference Include="..\MS2Lib\MS2Lib\MS2Lib.csproj" />
     </ItemGroup>
 

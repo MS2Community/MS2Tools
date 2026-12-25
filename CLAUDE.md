@@ -18,10 +18,25 @@ dotnet build MS2Tools.sln -c Release
 # Run tests (test project is inside the MS2Lib submodule)
 dotnet test MS2Lib/MS2Lib.Tests/MS2Lib.Tests.csproj
 
+# Run the tests of MS2Create itself
+dotnet test MS2Tools.IntegrationTests/MS2Tools.IntegrationTests.csproj
+
 # Run a specific tool
 dotnet run --project MS2Extract -- <source> <destination> [syncMode] [logMode]
 dotnet run --project MS2Create -- <source> <destination> <archiveName> <mode> [syncMode] [logMode]
 ```
+
+### Changing the compressor or the cipher
+
+What `Zlib9/` writes has to stay what stock zlib 1.3.1 writes at level 9, for every input. A test run only covers the code for the CPU it runs on, so run these tests three times, and also on an arm64 machine before publishing for one:
+
+```bash
+dotnet test MS2Lib/MS2Lib.Tests/MS2Lib.Tests.csproj --filter "Zlib9|AesCtr"
+DOTNET_EnableAVX2=0 dotnet test MS2Lib/MS2Lib.Tests/MS2Lib.Tests.csproj --filter "Zlib9|AesCtr"
+DOTNET_EnableHWIntrinsic=0 dotnet test MS2Lib/MS2Lib.Tests/MS2Lib.Tests.csproj --filter "Zlib9|AesCtr"
+```
+
+Then do the same with `MS2LIB_FUZZ_SECONDS=300` for new random inputs. That needs Linux and .NET 8, where `ZLibStream` is the system's zlib, which is what they are compared with. Last, pack real folders with MS2Create from before and after the change. Every `.m2d` and `.m2h` has to be the same. `determinism-check.sh` does that for a few folders.
 
 ## Architecture
 
@@ -46,11 +61,13 @@ Four encryption modes exist: **MS2F**, **NS2F**, **OS2F**, **PS2F** (identified 
 - `Repositories.cs` — static registry mapping `MS2CryptoMode` → repository instance
 - Separate crypto classes handle archive headers vs file headers vs file info encryption
 
-Dependencies: DotNetZip (compression), BouncyCastle (cryptography).
+AES-CTR is `AesCtr` (CPU instructions on x64 and arm64, with a portable fallback) and base64 is `System.Buffers.Text.Base64`. BouncyCastle is only a reference for the tests.
 
 ### Key Types
 
 - `MS2Archive` — main container; implements `IMS2Archive` (Load, Save, SaveConcurrently, Add, Remove)
+- `ArchiveWriter` — packs files into an archive in bounded memory: worker threads, an ordered data writer, and a thread that collects the file headers alongside and deflates them at the end. `MS2Archive.CreateAsync` and `SaveConcurrentlyAsync` both use it
+- `Zlib9Compressor` (in `Zlib9/`) — compresses everything an archive holds, payloads and header tables. Its output has to stay byte-identical to stock zlib at level 9. `ZLibStream` is only for reading, because its output differs between platforms and .NET versions
 - `MS2File` — individual file within an archive; async stream access via `GetStreamAsync`
 - `MS2FileHeader` / `MS2FileInfo` / `MS2SizeHeader` — metadata value types
 
